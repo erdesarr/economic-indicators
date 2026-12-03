@@ -1,14 +1,5 @@
 [
   {
-    "date": "2026-11-22",
-    "written": 18,
-    "failed": 0,
-    "omitted": 0,
-    "recorded_at": "2026-11-23T01:27:28.782123+00:00",
-    "run_id": "45094386361",
-    "origin": "natural"
-  },
-  {
     "date": "2026-11-23",
     "written": 18,
     "failed": 0,
@@ -87,6 +78,15 @@
     "omitted": 0,
     "recorded_at": "2026-12-02T01:29:58.872169+00:00",
     "run_id": "46786926375",
+    "origin": "natural"
+  },
+  {
+    "date": "2026-12-02",
+    "written": 18,
+    "failed": 0,
+    "omitted": 0,
+    "recorded_at": "2026-12-03T01:27:39.592649+00:00",
+    "run_id": "47011257603",
     "origin": "natural"
   }
 ]
