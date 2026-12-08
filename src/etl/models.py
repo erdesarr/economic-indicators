@@ -139,6 +139,7 @@ class RunReport:
     results: list[IndicatorRun] = field(default_factory=list)
     failures_detail: list[FailureItem] = field(default_factory=list)
     stale_detail: list[FailureItem] = field(default_factory=list)
+    drift_detail: list[FailureItem] = field(default_factory=list)
     pruned_rows: int = 0
 
     @property

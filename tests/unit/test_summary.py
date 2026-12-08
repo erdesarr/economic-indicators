@@ -79,6 +79,33 @@ def test_run_body_expected_forward_fill_is_a_warning() -> None:
     assert "Fallos" not in body
 
 
+def test_run_body_drift_warning_is_not_a_failure() -> None:
+    drift = FailureItem(
+        slug="euro",
+        source="larepublica_main",
+        error=(
+            "deriva acumulada 30.0% en 30 días para euro (ref 2026-09-09=3300); revisar parse lento"
+        ),
+        forward_filled_value=4290.0,
+        status="drift",
+    )
+    body = build_run_body(
+        {
+            "run_id": "r-drift",
+            "run_date": "2026-10-09",
+            "ok": 18,
+            "pruned_rows": 0,
+            "failures": [],
+            "stale_warnings": [],
+            "drift_warnings": [drift.__dict__],
+        }
+    )
+    assert "failures=0" in body
+    assert "deriva acumulada 30.0%" in body
+    assert "revisar parse lento" in body
+    assert "Fallos" not in body
+
+
 def test_run_body_stale_only_is_success_shaped() -> None:
     stale = FailureItem(
         slug="uvr",

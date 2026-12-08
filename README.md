@@ -90,7 +90,7 @@ the job keeps running (graceful degradation, covered by
 **Check schedule rule:** the Healthchecks check period must mirror the
 success-ping frequency of its job: `appscript-clock` **5 min / 30 min grace**;
 `scheduler` **6 h / 2 h grace**; `sync` **6 h / 2 h grace**; `scrape` once per
-scheduled slot (currently 19:00 America/Bogota from the sheet, daily grace);
+scheduled slot (currently 20:00 America/Bogota from the sheet, daily grace);
 `form-updater` daily with 30 min grace. An explicit `/fail` (gviz down, invalid
 config) still raises an immediate alert regardless of the period.
 
@@ -110,6 +110,10 @@ Per run, `scrape.yml` sends:
 - `if: failure()` → `POST /fail` with `crash en paso <nombre>`.
 - Apps Script clock: `appscript-clock` receives a ping every 5 min tick; a
   `/fail` body reports auth/dispatch errors, and a dead trigger means no ping.
+- A >25% accumulated drift in ~30 days is a **success-body warning**
+  (`deriva acumulada ...; revisar parse lento`), not a failure. Values are
+  checked against the last ok via `umbral_plausibilidad_pct` (default 5), not
+  the absolute YAML range.
 
 The scrape check can therefore stay green with expected forward-fills. Red
 means a real source failure (inside its window) or a crash, not the normal
@@ -123,15 +127,20 @@ pre-publication state of `dolar_oficial_manana`.
   GitHub delays the cron and the run lands after midnight, when the site no
   longer publishes the "tomorrow" block. `make test-live` keeps the live
   re-scrape for manual checks (`scripts/test_live.py --live`).
-- **Forward-fill and publication windows:** a failed indicator copies the last
-  stored reading with `status='forward_filled'`, `base_gap=1` and `reason`. The
-  scrape ping is `/fail` only when the failure happens inside its
-  `publication_window` in Bogotá (default `00:00-23:59`;
-  `dolar_oficial_manana` is `15:00-20:00`). Outside the window it is an expected
-  warning in the success body. If there is no previous reading, **no row is
-  invented**: the indicator is reported as `failed` with "sin histórico para
-  forward-fill" and the run exits 1 only when every source failed. The smoke
-  still accepts `forward_filled` as presence.
+- **Forward-fill, plausibility and publication windows:** a failed indicator
+  (or a parsed value rejected by the relative plausibility guard) copies the
+  last stored reading with `status='forward_filled'`, `base_gap=1` and `reason`.
+  The ETL guard accepts a value when
+  `|value - last_ok| / last_ok <= umbral_plausibilidad_pct` (Sheet `ajustes`,
+  default 5); with no last ok it bootstraps with the YAML `plausible_range`.
+  The YAML range is no longer the daily guard; a ~30-day drift >25% only warns
+  in the success body (`deriva acumulada ...`). The scrape ping is `/fail` only
+  when the failure happens inside its `publication_window` in Bogotá (default
+  `00:00-23:59`; `dolar_oficial_manana` is `15:00-20:00`). Outside the window it
+  is an expected warning in the success body. If there is no previous reading,
+  **no row is invented**: the indicator is reported as `failed` with
+  "sin histórico para forward-fill" and the run exits 1 only when every source
+  failed. The smoke still accepts `forward_filled` as presence.
 - **Stale data:** if `source_date` repeats across two consecutive `ok` runs for
   an indicator with `stale_check: true`, the alert body carries a stale warning
   (success ping).
@@ -145,7 +154,7 @@ pre-publication state of `dolar_oficial_manana`.
 - **BCB SGS:** the adapter adds a bounded `dataInicial`/`dataFinal` window
   (HTTP 406 otherwise).
 - **Cron:** `scrape.yml` has no own cron; `scheduler.yml` triggers it at the
-  sheet's `horario_etl` (currently 19:00 America/Bogota). The scheduler is
+  sheet's `horario_etl` (currently 20:00 America/Bogota). The scheduler is
   dispatched primarily by the Apps Script clock; the GitHub schedule is the
   6 h backup. The old `schedule` block in `scrape.yml` stays **commented out**
   to avoid double runs.
@@ -154,9 +163,13 @@ pre-publication state of `dolar_oficial_manana`.
 
 Edit `config/indicators.yaml` only: `slug`, `source`, `url`, `visible_label`,
 `unit`, `plausible_range`, optional `source_series`/`stale_check` and
-`publication_window` (Bogotá `HH:MM-HH:MM`; defaults to `00:00-23:59`). The
-catalog, pipeline, API and Pages contract pick it up automatically. Then run
-`make validate` to approve the values and recalibrate the range.
+`publication_window` (Bogotá `HH:MM-HH:MM`; defaults to `00:00-23:59`).
+`plausible_range` is the **bootstrap** range for an indicator without a last ok
+reading and the human-approval reference; the daily guard is the relative band
+`umbral_plausibilidad_pct` (default 5). A ~30-day drift >25% is a warning, not
+a rejection. The catalog, pipeline, API and Pages contract pick it up
+automatically. Then run `make validate` to approve the values and recalibrate
+the bootstrap range.
 
 ## Form updater (Google Sheet → public web form)
 
@@ -172,7 +185,8 @@ Two tabs:
   `mostrar_variacion`, `simbolo_variacion`, `fallback`, `id_indicador`,
   `activo` (+ optional 9th `umbral_variacion_pct` per-row override).
 - `ajustes` — key/value: `horario_etl`, `horario_updater`,
-  `umbral_variacion_pct` (searched by `clave`, order-proof).
+  `umbral_variacion_pct`, `umbral_plausibilidad_pct` (ETL relative band,
+  default 5; searched by `clave`, order-proof).
 
 Key semantics:
 

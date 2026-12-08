@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from etl.config import load_config  # noqa: E402
 from etl.pipeline import format_report, report_to_dict, run_etl  # noqa: E402
+from etl.plausibility import load_plausibility_pct  # noqa: E402
 
 
 def main() -> int:
@@ -55,12 +56,17 @@ def main() -> int:
             run_at = run_at.replace(tzinfo=UTC)
 
     forced_failures = {slug.strip() for slug in args.force_fail.split(",") if slug.strip()}
+    plausibility_pct, plausibility_warning = load_plausibility_pct("config/sheet_config.csv")
+    if plausibility_warning:
+        print(f"WARNING: {plausibility_warning}")
+    print(f"plausibility_pct={plausibility_pct:g} (umbral_plausibilidad_pct)")
     report = run_etl(
         config,
         run_date=run_date,
         db_path=args.db,
         run_at=run_at,
         forced_failures=forced_failures or None,
+        plausibility_pct=plausibility_pct,
     )
 
     report_path = Path(args.report)

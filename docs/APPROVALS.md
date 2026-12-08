@@ -284,3 +284,37 @@ Con las tres condiciones cumplidas y la aprobación explícita del dueño, el
   `appscript-clock` every 5 min) is **pending the owner pasting/authorizing
   `apps_script/Code.gs`** (no access to the owner's Google account from this
   environment). The GitHub-side paths it calls are verified above.
+
+## 2026-12-08 - Relative plausibility guard (replaces the absolute daily range)
+
+- Owner decision: the ETL sanity check must compare the parsed value against the
+  **last stored `status='ok'` reading**, not a fixed absolute range. A range
+  calibrated on a fixed date goes stale as the market drifts and was rejecting
+  real values; the relative band self-adjusts and still catches grotesque parse
+  errors.
+- New guard: `|value - last_ok| / last_ok * 100 <= umbral_plausibilidad_pct`
+  (global `ajustes` key, default 5; the sync propagates it to
+  `config/sheet_config.csv`). Rejected -> existing forward-fill/failed and the
+  scrape `/fail` table.
+- No last ok (new indicator/first run): bootstrap with the YAML
+  `plausible_range`; the range is no longer the daily guard. A ~30-day drift
+  above 25% is only a success-body warning (`deriva acumulada ...; revisar parse
+  lento`), never a rejection.
+- The updater variation guard (`umbral_variacion_pct`, ±30% display layer) is
+  unchanged and independent; both layers are documented in RUNBOOK/CONTRACT.
+- Tests with invented/fixed data: +2.5% and +4.9% accepted (including values
+  above the old absolute max), +5.1% and 10x and -50% rejected to
+  forward-fill/fail, no-history bootstrap, 8 vs 5 threshold, 30-day drift
+  warning, and sync default (5 + soft warning)/present (8) propagation.
+- The form correction is deliberately **not executed** on 2026-12-08 (holiday;
+  the TRM is not published). When it is: if the last ok is far away, the owner
+  may temporarily set `umbral_plausibilidad_pct=8` in `ajustes`, run the forced
+  scrape + form update, verify real `ok` values (no stale carried form values),
+  then restore 5.
+- No scrape or form_update was run for this change. A live **sync only** was run
+  to confirm propagation: `changed=True`, snapshot now contains
+  `umbral_plausibilidad_pct,5.0`, `warnings=1` ("missing in sheet; using
+  bootstrap default 5.0"), `critical=0` (soft default, sync check stays green).
+  The same sync also captured the owner's live schedule 20:00/20:20.
+- CI is the verification for the code/tests; the form correction remains
+  deferred until the real TRM is published.

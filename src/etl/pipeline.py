@@ -7,7 +7,7 @@ import sqlite3
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from etl.alerts import FailureItem
@@ -21,6 +21,13 @@ from etl.models import (
     Settings,
     SourceResult,
 )
+from etl.plausibility import (
+    DEFAULT_PLAUSIBILITY_PCT,
+    DRIFT_REFERENCE_DAYS,
+    DRIFT_WARNING_PCT,
+    relative_change_pct,
+    within_relative_band,
+)
 from etl.publication import is_expected_forward_fill
 from etl.sources import get_adapter
 from etl.sources.base import SourceAdapter
@@ -28,9 +35,11 @@ from etl.storage import (
     connect,
     indicator_id,
     init_db,
+    last_ok_reading,
     now_utc_iso,
     previous_reading,
     prune,
+    reference_reading,
     sync_indicators,
     upsert_reading,
 )
@@ -136,11 +145,14 @@ def run_etl(
     run_id: str | None = None,
     run_at: datetime | None = None,
     forced_failures: set[str] | None = None,
+    plausibility_pct: float = DEFAULT_PLAUSIBILITY_PCT,
 ) -> RunReport:
     """Execute one ETL run and return the report (exit code included).
 
     ``forced_failures`` is a test aid (empty in production) that marks slugs as
     failed to exercise the publication-window ping policy deterministically.
+    ``plausibility_pct`` is the relative band read from the sheet snapshot
+    (``umbral_plausibilidad_pct``, default 5).
     """
 
     deps = deps or PipelineDeps()
@@ -164,6 +176,7 @@ def run_etl(
         )
         failures: list[FailureItem] = []
         stale_warnings: list[FailureItem] = []
+        drift_warnings: list[FailureItem] = []
 
         for source_name, indicators in config.by_source().items():
             results = _fetch_source_results(indicators, config, deps, client)
@@ -177,16 +190,36 @@ def run_etl(
                         slug=indicator.slug,
                         error="forced test failure (test aid)",
                     )
-                if result.ok and not indicator.in_range(result.value or 0.0):
-                    low, high = indicator.plausible_range
-                    result.error = (
-                        f"value {result.value} outside plausible_range [{low}, {high}] "
-                        "(parse failure)"
-                    )
-                    result.value = None
 
                 iid = indicator_id(conn, indicator.slug)
                 previous = previous_reading(conn, iid, run_day, settings.max_gap_days)
+                last_ok = last_ok_reading(conn, iid, run_day)
+
+                if result.ok:
+                    value = result.value or 0.0
+                    if last_ok is not None:
+                        reference = float(last_ok["value"])
+                        if not within_relative_band(value, reference, plausibility_pct):
+                            change = relative_change_pct(value, reference)
+                            result.error = (
+                                f"value {value} outside relative plausibility band "
+                                f"±{plausibility_pct:g}% vs last ok {reference:g} "
+                                f"({change:.2f}%)"
+                            )
+                            result.value = None
+                    elif indicator.plausible_range:
+                        if not indicator.in_range(value):
+                            low, high = indicator.plausible_range
+                            result.error = (
+                                f"value {value} outside bootstrap plausible_range "
+                                f"[{low}, {high}] (no previous ok)"
+                            )
+                            result.value = None
+                    else:
+                        logger.warning(
+                            "no last ok and no bootstrap range for %s; accepting with warning",
+                            indicator.slug,
+                        )
 
                 if result.ok:
                     variation = compute_variation(
@@ -218,6 +251,27 @@ def run_etl(
                             source=source_name,
                         )
                     )
+                    drift_reference = reference_reading(
+                        conn, iid, run_day - timedelta(days=DRIFT_REFERENCE_DAYS)
+                    )
+                    if drift_reference is not None and result.value is not None:
+                        reference_value = float(drift_reference["value"])
+                        drift_pct = relative_change_pct(result.value, reference_value)
+                        if drift_pct > DRIFT_WARNING_PCT:
+                            drift_warnings.append(
+                                FailureItem(
+                                    slug=indicator.slug,
+                                    source=source_name,
+                                    error=(
+                                        f"deriva acumulada {drift_pct:.1f}% en 30 días "
+                                        f"para {indicator.slug} "
+                                        f"(ref {drift_reference['date']}={reference_value:g}); "
+                                        "revisar parse lento"
+                                    ),
+                                    forward_filled_value=result.value,
+                                    status="drift",
+                                )
+                            )
                     if stale:
                         stale_warnings.append(
                             FailureItem(
@@ -297,6 +351,7 @@ def run_etl(
         report.pruned_rows = prune(conn, settings.history_days, run_day)
         report.failures_detail = failures
         report.stale_detail = stale_warnings
+        report.drift_detail = drift_warnings
         return report
     finally:
         conn.close()
@@ -324,6 +379,7 @@ def report_to_dict(report: RunReport) -> dict[str, object]:
         "ok": report.ok_count,
         "failures": [item_to_dict(item) for item in report.failures_detail],
         "stale_warnings": [item_to_dict(item) for item in report.stale_detail],
+        "drift_warnings": [item_to_dict(item) for item in report.drift_detail],
         "pruned_rows": report.pruned_rows,
         "results": [
             {
@@ -346,7 +402,8 @@ def format_report(report: RunReport) -> str:
     lines = [
         f"run_id={report.run_id} date={report.run_date.isoformat()}",
         f"ok={report.ok_count} failures={unexpected} expected={expected} "
-        f"stale={len(report.stale_warnings)} pruned={report.pruned_rows}",
+        f"stale={len(report.stale_warnings)} drift={len(report.drift_detail)} "
+        f"pruned={report.pruned_rows}",
     ]
     for result in report.results:
         marker = "OK " if result.status == "ok" else "!! "

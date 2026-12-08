@@ -166,6 +166,40 @@ def latest_reading(conn: sqlite3.Connection, indicator_id_value: int) -> sqlite3
     return cast("sqlite3.Row | None", row)
 
 
+def last_ok_reading(
+    conn: sqlite3.Connection, indicator_id_value: int, before_date: date
+) -> sqlite3.Row | None:
+    """Most recent ``status='ok'`` reading strictly before ``before_date``."""
+
+    row = conn.execute(
+        """
+        SELECT * FROM reading
+        WHERE indicator_id = ? AND date < ? AND status = 'ok'
+        ORDER BY date DESC
+        LIMIT 1
+        """,
+        (indicator_id_value, before_date.isoformat()),
+    ).fetchone()
+    return cast("sqlite3.Row | None", row)
+
+
+def reference_reading(
+    conn: sqlite3.Connection, indicator_id_value: int, on_or_before: date
+) -> sqlite3.Row | None:
+    """Latest reading on/before ``on_or_before`` (anti-drift reference)."""
+
+    row = conn.execute(
+        """
+        SELECT * FROM reading
+        WHERE indicator_id = ? AND date <= ?
+        ORDER BY date DESC
+        LIMIT 1
+        """,
+        (indicator_id_value, on_or_before.isoformat()),
+    ).fetchone()
+    return cast("sqlite3.Row | None", row)
+
+
 def reading_on(conn: sqlite3.Connection, indicator_id_value: int, day: date) -> sqlite3.Row | None:
     row = conn.execute(
         "SELECT * FROM reading WHERE indicator_id = ? AND date = ?",

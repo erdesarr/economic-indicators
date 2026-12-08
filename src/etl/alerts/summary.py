@@ -53,6 +53,7 @@ def build_run_body(report: dict[str, Any]) -> str:
 
     failures = [FailureItem(**item) for item in report.get("failures", [])]
     stale = [FailureItem(**item) for item in report.get("stale_warnings", [])]
+    drift = [FailureItem(**item) for item in report.get("drift_warnings", [])]
     unexpected = [item for item in failures if not item.expected]
     expected = [item for item in failures if item.expected]
     lines = [
@@ -75,6 +76,13 @@ def build_run_body(report: dict[str, Any]) -> str:
         for item in expected:
             window = item.publication_window or "sin ventana"
             lines.append(f"- {item.slug} ({item.source}, ventana {window}): {item.error}")
+    if drift:
+        lines.append("")
+        lines.append(
+            "**Aviso: deriva acumulada >25% en 30 días (status ok; revisar parse lento):**"
+        )
+        for item in drift:
+            lines.append(f"- {item.slug} ({item.source}): {item.error}")
     if stale:
         lines.append("")
         lines.append("**Aviso: dato stale (source_date repetida, sin failures):**")

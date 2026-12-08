@@ -52,13 +52,18 @@ separador del símbolo debe ser el pipe ASCII **U+007C**.
 |---|---|
 | `horario_etl` | cron de `scrape.yml`, p. ej. `0 21 * * *` |
 | `horario_updater` | cron de `form_update.yml`, p. ej. `30 21 * * *` |
-| `umbral_variacion_pct` | guard global de variación, p. ej. `30` |
+| `umbral_variacion_pct` | guard global de variación (capa de visualización), p. ej. `30` |
+| `umbral_plausibilidad_pct` | banda relativa de plausibilidad del ETL, default `5` |
 
 Se busca por `clave` (inmune a ordenamientos). Clave desconocida → warning.
 Clave faltante → último snapshot commiteado; si no existe, default bootstrap de
-`config/form_updater.yaml`; además warning y ping `/fail` del check sync. Los
-crons soportan `m h * * *` y `m h * * dow` y se validan con croniter. Valores
-inválidos se ignoran con warning (el scheduler conserva el último válido).
+`config/form_updater.yaml`; además warning y ping `/fail` del check sync. La
+excepción es `umbral_plausibilidad_pct`: si falta usa el default **5** con
+warning pero no es crítico (el check sync queda verde).
+
+`umbral_plausibilidad_pct` decide si el ETL guarda el valor parseado (relativo
+al último ok; default 5). `umbral_variacion_pct` decide si el updater muestra un
+candidato fresco. Son capas independientes; ver CONTRACT/RUNBOOK.
 
 ## Sync
 

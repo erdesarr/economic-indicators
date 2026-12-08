@@ -13,9 +13,11 @@ from etl.storage import (
     connect,
     indicator_id,
     init_db,
+    last_ok_reading,
     previous_reading,
     prune,
     reading_on,
+    reference_reading,
     sync_indicators,
     upsert_reading,
 )
@@ -102,6 +104,28 @@ def test_previous_reading_respects_max_gap(db: sqlite3.Connection) -> None:
     assert previous["date"] == "2026-10-07"
     missing = previous_reading(db, iid, date(2026, 10, 20), max_gap_days=7)
     assert missing is None
+
+
+def test_last_ok_and_reference_readings(db: sqlite3.Connection) -> None:
+    iid = indicator_id(db, "uvr")
+    upsert_reading(db, make_reading(iid, date(2026, 9, 9), 400.0))
+    upsert_reading(
+        db,
+        make_reading(iid, date(2026, 10, 7), 410.0, status="forward_filled"),
+    )
+    upsert_reading(db, make_reading(iid, date(2026, 10, 8), 420.0))
+    last_ok = last_ok_reading(db, iid, date(2026, 10, 9))
+    assert last_ok is not None
+    assert last_ok["date"] == "2026-10-08"
+    assert last_ok["value"] == pytest.approx(420.0)
+    # The forward-filled row is ignored for the last-ok reference.
+    last_ok_before = last_ok_reading(db, iid, date(2026, 10, 8))
+    assert last_ok_before is not None
+    assert last_ok_before["date"] == "2026-09-09"
+    reference = reference_reading(db, iid, date(2026, 9, 30))
+    assert reference is not None
+    assert reference["date"] == "2026-09-09"
+    assert reference["value"] == pytest.approx(400.0)
 
 
 def test_prune_keeps_31_days(db: sqlite3.Connection) -> None:

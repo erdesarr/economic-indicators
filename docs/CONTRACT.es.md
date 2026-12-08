@@ -97,12 +97,32 @@ lectura; si no, la lectura más reciente dentro de `max_gap_days` (7) con
 
 ## Estados y confiabilidad
 
-- `status='ok'`: extracción fresca.
-- `status='forward_filled'`: la fuente falló; se copió la última lectura
+- `status='ok'`: extracción fresca (o valor aceptado por el guard de
+  plausibilidad).
+- `status='forward_filled'`: la fuente falló **o el valor parseado fue
+  rechazado por el guard de plausibilidad del ETL**; se copió la última lectura
   almacenada y `reason` lo explica. Si no hay lectura previa, el indicador no
   aparece ese día (nunca se inventa).
 - `status='manual'`: reservado para correcciones del dueño.
-- Valores fuera de `plausible_range` se tratan como fallo de parseo
-  (forward-fill). El check del scrape pingea `/fail` solo si el fallo está
-  dentro del `publication_window` del indicador; fuera de la ventana el ping es
-  success con warning en el body.
+- Los valores fuera de `plausible_range` ya no se rechazan automáticamente: el
+  rango del YAML se usa como **bootstrap** solo cuando no hay último ok. El
+  guard diario es la banda relativa de abajo. El check del scrape pingea
+  `/fail` solo si el fallo está dentro del `publication_window` del indicador;
+  fuera de la ventana el ping es success con warning en el body.
+
+## Plausibilidad vs variación (dos capas independientes)
+
+| Capa | Pregunta | Referencia | Clave | Efecto |
+|---|---|---|---|---|
+| Plausibilidad ETL | ¿se guarda o se descarta el valor parseado? | última lectura con `status='ok'`; bootstrap `plausible_range` si no hay | `umbral_plausibilidad_pct` en `ajustes` (default 5) | fuera de banda -> forward-fill/failed + tabla `/fail` del scrape |
+| Variación updater | ¿el % mostrado es creíble? | día anterior, candidato fresco primary/fallback | `umbral_variacion_pct` (default 30, override por fila) | fuera de banda -> candidato descartado para mostrar; forward-fill permitido |
+
+- La banda del ETL es
+  `|valor - ultimo_ok| / ultimo_ok * 100 <= umbral_plausibilidad_pct`; el sync
+  propaga la clave a `config/sheet_config.csv`.
+- Sin último ok (indicador nuevo): el `plausible_range` del YAML es el
+  bootstrap. Una deriva acumulada >25% en ~30 días solo produce un warning en el
+  body del success (`deriva acumulada ...; revisar parse lento`), nunca un
+  rechazo.
+- El guard de variación del updater no cambia y es independiente: nunca decide
+  si el ETL guarda una fila y nunca descarta un forward-fill.

@@ -108,6 +108,7 @@ quita un backtick inicial y uno final. El símbolo usa pipe ASCII (**U+007C**).
 | `horario_etl` | `0 21 * * *` |
 | `horario_updater` | `30 21 * * *` |
 | `umbral_variacion_pct` | `30` |
+| `umbral_plausibilidad_pct` | `5` (banda relativa del ETL; default 5) |
 
 Se busca por `clave` (inmune a ordenamientos). Clave desconocida → warning.
 Clave faltante → último valor válido commiteado + warning + ping `/fail` del
@@ -198,7 +199,7 @@ check con warning en el log y el job continúa. Los secrets SMTP están retirado
 **Regla de schedules:** el periodo de cada check en Healthchecks debe reflejar
 la frecuencia de pings de éxito de su job: `appscript-clock` **5 min / 30 min
 grace**; `scheduler` **6 h / 2 h grace**; `sync` **6 h / 2 h grace**; `scrape`
-en el slot de la hoja (actualmente 19:00 Bogotá, grace diario); `form-updater`
+en el slot de la hoja (actualmente 20:00 Bogotá, grace diario); `form-updater`
 diario grace 30 min. Un `/fail` explícito sigue alertando de inmediato.
 
 ## Alertas (Healthchecks)
@@ -212,6 +213,10 @@ diario grace 30 min. Un `/fail` explícito sigue alertando de inmediato.
   forward-fills esperados; rojo significa fuente caída en su ventana o crash.
 - `appscript-clock`: ping cada tick de 5 min; `/fail` si el reloj no puede leer
   la hoja o despachar (trigger muerto = sin ping).
+- Una deriva acumulada >25% en ~30 días es un **warning en el body del success**
+  (`deriva acumulada ...; revisar parse lento`), no un fallo. Los valores se
+  comparan contra el último ok con `umbral_plausibilidad_pct` (default 5), no
+  contra el rango absoluto del YAML.
 - `sync`: `/start` + success/fail por corrida (respaldo 6 h y config_refresh);
   datos stale nunca alertan como fallo si el ETL ya lo hizo.
 - `scheduler`: success por corrida; `/fail` si crashea; cron inválido → `/fail`
@@ -224,9 +229,14 @@ diario grace 30 min. Un `/fail` explícito sigue alertando de inmediato.
   `artifacts/run_report.json` y exige los 18 con `ok`/`forward_filled`/`manual`.
   Evita falsos negativos si GitHub retrasa el cron (el run cae después de
   medianoche y ya no existe el bloque "mañana").
-- **Forward-fill y ventanas de publicación:** un indicador fallido copia la
-  última lectura con `status='forward_filled'`, `reason` y `base_gap=1`. El ping
-  del scrape va a `/fail` solo si el fallo ocurre dentro de su
+- **Forward-fill, plausibilidad y ventanas:** un indicador fallido (o un valor
+  parseado rechazado por la banda relativa de plausibilidad) copia la última
+  lectura con `status='forward_filled'`, `reason` y `base_gap=1`. El guard del
+  ETL acepta si `|valor - ultimo_ok| / ultimo_ok <= umbral_plausibilidad_pct`
+  (`ajustes`, default 5); sin último ok usa el `plausible_range` del YAML como
+  bootstrap. El rango del YAML ya no es el guard diario; una deriva >25% en ~30
+  días solo genera warning en el body del success (`deriva acumulada ...`). El
+  ping del scrape va a `/fail` solo si el fallo ocurre dentro de su
   `publication_window` en Bogotá (por defecto `00:00-23:59`;
   `dolar_oficial_manana` es `15:00-20:00`). Fuera de la ventana es un warning
   esperado en el body del success. Sin histórico previo no se inventa fila
@@ -240,7 +250,7 @@ diario grace 30 min. Un `/fail` explícito sigue alertando de inmediato.
   `config/certs/` y `tests/unit/test_certs.py` falla si vence en <30 días.
 - **BCB SGS:** ventana acotada de fechas (HTTP 406 si no).
 - **Cron:** `scrape.yml` no tiene cron propio; `scheduler.yml` lo dispara en el
-  `horario_etl` de la hoja (actualmente 19:00 Bogotá). El scheduler se dispara
+  `horario_etl` de la hoja (actualmente 20:00 Bogotá). El scheduler se dispara
   principalmente por el reloj Apps Script; el schedule de GitHub es el respaldo
   de 6 h. El `schedule` antiguo de `scrape.yml` sigue **comentado** para evitar
   doble corrida.

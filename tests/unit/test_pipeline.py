@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from etl.alerts import build_run_body
 from etl.models import (
     AppConfig,
     IndicatorConfig,
@@ -130,6 +131,150 @@ def test_out_of_range_is_forward_filled(tmp_path: Path, config: AppConfig) -> No
     )
     assert any(r.slug == "uvr" and r.status == "forward_filled" for r in report.results)
     assert any(item.slug == "uvr" for item in report.failures_detail)
+
+
+@pytest.mark.parametrize(
+    ("base", "factor", "expected_status"),
+    [
+        (3900.0, 1.025, "ok"),  # +2.5% and above the old absolute max 3968
+        (3800.0, 1.049, "ok"),  # +4.9% and above the old absolute max 3968
+        (3700.0, 1.051, "forward_filled"),  # +5.1% inside the old absolute range
+        (3625.0, 10.0, "forward_filled"),  # 10x
+        (3625.0, 0.5, "forward_filled"),  # -50%
+    ],
+)
+def test_relative_plausibility_band(
+    tmp_path: Path, config: AppConfig, base: float, factor: float, expected_status: str
+) -> None:
+    db = str(tmp_path / "t.db")
+    values = live_values(config)
+    values["dolar_oficial_manana"] = 3250.0
+    values["euro"] = base
+    run_etl(config, deps=make_deps(config, values), run_date=date(2026, 10, 8), db_path=db)
+
+    current = dict(values)
+    current["euro"] = base * factor
+    report = run_etl(
+        config,
+        deps=make_deps(config, current),
+        run_date=date(2026, 10, 9),
+        db_path=db,
+        plausibility_pct=5.0,
+    )
+    euro = next(result for result in report.results if result.slug == "euro")
+    assert euro.status == expected_status
+    if expected_status == "forward_filled":
+        item = next(item for item in report.failures_detail if item.slug == "euro")
+        assert item.expected is False  # euro is a full-day window -> /fail
+        assert "relative plausibility band" in (item.error or "")
+
+
+def test_no_history_uses_bootstrap_range(tmp_path: Path, config: AppConfig) -> None:
+    values = live_values(config)
+    values["dolar_oficial_manana"] = 3250.0
+    values["euro"] = 3247.0  # euro plausible_range min
+    db = str(tmp_path / "ok.db")
+    report = run_etl(config, deps=make_deps(config, values), run_date=date(2026, 10, 8), db_path=db)
+    euro = next(result for result in report.results if result.slug == "euro")
+    assert euro.status == "ok"
+
+    outside = dict(values)
+    outside["euro"] = 3246.0
+    report = run_etl(
+        config,
+        deps=make_deps(config, outside),
+        run_date=date(2026, 10, 8),
+        db_path=str(tmp_path / "bad.db"),
+    )
+    euro = next(result for result in report.results if result.slug == "euro")
+    assert euro.status == "failed"  # no previous reading -> no forward-fill
+    assert "bootstrap plausible_range" in (euro.error or "")
+
+
+def test_plausibility_pct_8_accepts_6_percent(tmp_path: Path, config: AppConfig) -> None:
+    base = 3700.0
+    values = live_values(config)
+    values["dolar_oficial_manana"] = 3250.0
+    values["euro"] = base
+    run_etl(
+        config,
+        deps=make_deps(config, values),
+        run_date=date(2026, 10, 8),
+        db_path=str(tmp_path / "t.db"),
+    )
+    current = dict(values)
+    current["euro"] = base * 1.06
+    accepted = run_etl(
+        config,
+        deps=make_deps(config, current),
+        run_date=date(2026, 10, 9),
+        db_path=str(tmp_path / "t.db"),
+        plausibility_pct=8.0,
+    )
+    euro = next(result for result in accepted.results if result.slug == "euro")
+    assert euro.status == "ok"
+
+
+def test_plausibility_pct_5_rejects_6_percent(tmp_path: Path, config: AppConfig) -> None:
+    base = 3700.0
+    values = live_values(config)
+    values["dolar_oficial_manana"] = 3250.0
+    values["euro"] = base
+    run_etl(
+        config,
+        deps=make_deps(config, values),
+        run_date=date(2026, 10, 8),
+        db_path=str(tmp_path / "t.db"),
+    )
+    current = dict(values)
+    current["euro"] = base * 1.06
+    rejected = run_etl(
+        config,
+        deps=make_deps(config, current),
+        run_date=date(2026, 10, 9),
+        db_path=str(tmp_path / "t.db"),
+        plausibility_pct=5.0,
+    )
+    euro = next(result for result in rejected.results if result.slug == "euro")
+    assert euro.status == "forward_filled"
+
+
+def test_30_day_drift_warning_does_not_block(tmp_path: Path, config: AppConfig) -> None:
+    db = str(tmp_path / "t.db")
+    values = live_values(config)
+    values["dolar_oficial_manana"] = 3250.0
+    values["euro"] = 3300.0
+    run_etl(config, deps=make_deps(config, values), run_date=date(2026, 9, 9), db_path=db)
+
+    values["euro"] = 4125.0  # +25% vs the 30-day reference; P=100 for the seed
+    run_etl(
+        config,
+        deps=make_deps(config, values),
+        run_date=date(2026, 10, 8),
+        db_path=db,
+        plausibility_pct=100.0,
+    )
+
+    values["euro"] = 4290.0  # +4% vs yesterday (accepted); +30% vs 30d (warn)
+    report = run_etl(
+        config,
+        deps=make_deps(config, values),
+        run_date=date(2026, 10, 9),
+        db_path=db,
+        plausibility_pct=5.0,
+    )
+    euro = next(result for result in report.results if result.slug == "euro")
+    assert euro.status == "ok"
+    assert report.failures_detail == []
+    drill = [item for item in report.drift_detail if item.slug == "euro"]
+    assert len(drill) == 1
+    assert "deriva acumulada" in drill[0].error
+    assert "revisar parse lento" in drill[0].error
+    payload = report_to_dict(report)
+    assert payload["drift_warnings"][0]["slug"] == "euro"
+    body = build_run_body(payload)
+    assert "deriva acumulada" in body
+    assert "revisar parse lento" in body
 
 
 def test_all_failures_without_previous_exits_1(tmp_path: Path, config: AppConfig) -> None:
@@ -307,7 +452,7 @@ def test_variation_between_consecutive_runs(tmp_path: Path, config: AppConfig) -
     run_etl(config, deps=make_deps(config, values), run_date=date(2026, 10, 8), db_path=db)
 
     changed = dict(values)
-    changed["uvr"] = values["uvr"] * 1.05
+    changed["uvr"] = values["uvr"] * 1.04
     run_etl(config, deps=make_deps(config, changed), run_date=date(2026, 10, 9), db_path=db)
 
     conn = connect(db)

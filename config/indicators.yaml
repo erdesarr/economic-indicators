@@ -43,6 +43,10 @@ sources:
     retries: 3
     warmup_url: https://es.investing.com/
 
+# plausible_range is the BOOTSTRAP range for an indicator with no last ok
+# reading (new indicator/first run) and the human-approval reference. The daily
+# guard is the relative band umbral_plausibilidad_pct from the Sheet `ajustes`
+# tab (default 5). A ~30-day drift >25% is only a success-body warning.
 indicators:
   - slug: dolar_oficial_hoy
     source: larepublica_main

@@ -51,11 +51,19 @@ trailing backtick. The symbol separator must be the ASCII pipe **U+007C**.
 |---|---|
 | `horario_etl` | cron for `scrape.yml`, e.g. `0 21 * * *` |
 | `horario_updater` | cron for `form_update.yml`, e.g. `30 21 * * *` |
-| `umbral_variacion_pct` | global variation guard, e.g. `30` |
+| `umbral_variacion_pct` | global variation guard (display layer), e.g. `30` |
+| `umbral_plausibilidad_pct` | ETL relative plausibility band, default `5` |
 
 Values are found by `clave` (order-proof). Unknown keys → warning. Missing keys
 → last committed snapshot value, else bootstrap default from
 `config/form_updater.yaml`, plus a warning and a `/fail` ping on the sync check.
+The exception is `umbral_plausibilidad_pct`: missing uses its default **5** with
+a warning but is not critical (the sync check stays green).
+
+`umbral_plausibilidad_pct` decides whether the ETL stores the parsed value
+(relative to the last ok; default 5). `umbral_variacion_pct` decides whether the
+updater displays a fresh candidate. They are independent layers; see
+CONTRACT/RUNBOOK.
 Cron expressions support `m h * * *` and `m h * * dow` and are validated with
 croniter. Invalid values are ignored with a warning (the scheduler keeps the
 last valid committed value).

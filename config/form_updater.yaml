@@ -29,3 +29,5 @@ scheduler:
 # (missing key still raises a warning + /fail ping; see sync_config.yml).
 settings_defaults:
   umbral_variacion_pct: 30.0
+  # ETL daily plausibility guard: relative band vs the last ok value.
+  umbral_plausibilidad_pct: 5.0

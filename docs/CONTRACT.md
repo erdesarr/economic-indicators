@@ -96,12 +96,31 @@ otherwise the most recent reading within `max_gap_days` (7) with
 
 ## Statuses and reliability
 
-- `status='ok'`: fresh extraction.
-- `status='forward_filled'`: the source failed; the last stored reading was
-  copied and `reason` explains why. If there is no previous reading, the
-  indicator is absent for that day (never invented).
+- `status='ok'`: fresh extraction (or a value accepted by the plausibility
+  guard).
+- `status='forward_filled'`: the source failed **or the parsed value was
+  rejected by the ETL plausibility guard**; the last stored reading was copied
+  and `reason` explains why. If there is no previous reading, the indicator is
+  absent for that day (never invented).
 - `status='manual'`: reserved for owner-entered corrections.
-- Out-of-`plausible_range` values are treated as parse failures (forward-fill).
-  The scrape check pings `/fail` only when the failure is inside the
-  indicator's `publication_window`; outside it, the ping is success with a
-  warning in the body.
+- Out-of-`plausible_range` values are no longer automatically rejected: the
+  YAML range is used as a **bootstrap** only when there is no last ok reading.
+  The daily guard is the relative band described below. The scrape check pings
+  `/fail` only when the failure is inside the indicator's `publication_window`;
+  outside it, the ping is success with a warning in the body.
+
+## Plausibility vs variation (two independent layers)
+
+| Layer | Question | Reference | Setting | Effect |
+|---|---|---|---|---|
+| ETL plausibility | store or discard the parsed value? | last stored `status='ok'` reading; bootstrap `plausible_range` if none | `umbral_plausibilidad_pct` in `ajustes` (default 5) | outside band -> forward-fill/failed + scrape `/fail` table |
+| Updater variation | is the displayed % credible? | previous day, fresh primary/fallback candidate | `umbral_variacion_pct` (default 30, optional per-row) | outside band -> candidate discarded for display; forward-fill still allowed |
+
+- The ETL band is
+  `|value - last_ok| / last_ok * 100 <= umbral_plausibilidad_pct`; the sync
+  propagates the setting to `config/sheet_config.csv`.
+- No last ok (new indicator): the YAML `plausible_range` is the bootstrap. A
+  ~30-day drift above 25% produces only a success-body warning
+  (`deriva acumulada ...; revisar parse lento`), never a rejection.
+- The updater variation guard is unchanged and independent: it never decides
+  whether the ETL stores a row, and it never discards a forward-fill.

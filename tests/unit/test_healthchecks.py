@@ -198,6 +198,35 @@ def test_notify_report_success_with_stale_warning(tmp_path: Path) -> None:
     assert "uvr" in body
 
 
+def test_notify_report_drift_warning_pings_success(tmp_path: Path) -> None:
+    report = {
+        "run_id": "r4",
+        "run_date": "2026-10-09",
+        "ok": 18,
+        "pruned_rows": 0,
+        "failures": [],
+        "stale_warnings": [],
+        "drift_warnings": [
+            {
+                "slug": "euro",
+                "source": "larepublica_main",
+                "error": "deriva acumulada 30.0% en 30 días; revisar parse lento",
+                "forward_filled_value": 4290.0,
+                "status": "drift",
+                "stale_warning": False,
+            }
+        ],
+    }
+    path = tmp_path / "run_report.json"
+    path.write_text(json.dumps(report), encoding="utf-8")
+    recorder = Recorder()
+    assert notify_report(path, client=recorder.client()) is True
+    url, body = recorder.calls[0]
+    assert url == UUID_URL  # success ping
+    assert "deriva acumulada" in body
+    assert "revisar parse lento" in body
+
+
 def test_notify_report_missing_file_is_graceful(tmp_path: Path) -> None:
     recorder = Recorder()
     assert notify_report(tmp_path / "nope.json", client=recorder.client()) is False

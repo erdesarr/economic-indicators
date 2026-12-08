@@ -148,8 +148,9 @@ a `scrape.yml` ni a `form_update.yml`.
   origin-aware; si ambos slots caen en una corrida, dispara el ETL, espera a que
   termine el scrape y luego dispara el updater (nunca a la vez).
 - Respaldo: `scheduler.yml` y `sync_config.yml` corren cada **6 h**
-  (`0 */6 * * *` UTC = 00/06/12/18 UTC; el respaldo de 19:00 Bogotá coincide
-  con la ventana del ETL). El catch-up de 8 h cubre una ventana perdida. El
+  (`0 */6 * * *` UTC = 00/06/12/18 UTC = 19:00/01:00/07:00/13:00 Bogotá). La
+  hoja viva usa actualmente 20:00/20:20; el respaldo de 01:00 Bogotá recoge esas
+  ventanas dentro del catch-up de 8 h si el reloj no está disponible. El
   respaldo y el reloj se deduplican por ocurrencia, así que ambos pueden
   dispararse sin duplicar ETL/updater.
 - Ediciones de la hoja: el `onChange` instalable (EDIT, throttle 5 min) despacha
@@ -266,3 +267,55 @@ el repo.
 - **Cuota de Actions:** 2 ventanas/día + ediciones + cuatro respaldos de 6 h;
   esperado <~30 runs/día, muy por debajo de 2,000 min/mes. Los 288 ticks/día
   del reloj solo leen la hoja y pingean.
+
+## 10. Guard de plausibilidad (ETL) vs guard de variación (updater)
+
+Son dos capas independientes; no las confundas.
+
+### Plausibilidad del ETL: ¿el valor parseado se guarda o se descarta?
+
+- **Referencia:** la última lectura guardada con `status='ok'` estrictamente
+  anterior a hoy (no una copia forward-filled).
+- **Banda:** el valor se acepta si
+  `|valor - ultimo_ok| / ultimo_ok * 100 <= umbral_plausibilidad_pct`.
+  `umbral_plausibilidad_pct` es una clave global de `ajustes` (default **5** si
+  falta). El sync la propaga a `config/sheet_config.csv` como
+  `umbral_variacion_pct`; el ETL lee el snapshot y loguea
+  `plausibility_pct=...`.
+- **Aceptado** -> `status='ok'`. **Rechazado** -> forward-fill existente (o
+  `failed` si no hay lectura previa) y tabla de fallos del ping del scrape. El
+  guard de variación no interviene.
+- **Sin último ok** (indicador nuevo / primer run, o historial solo de
+  forward-fills): bootstrap con el `plausible_range` de
+  `config/indicators.yaml`. El rango **ya no es el guard diario**; es solo el
+  bootstrap. (Si tampoco hay rango de bootstrap, se acepta con warning
+  "sin referencia para banda relativa".)
+- **Feriado / hueco largo:** si el último ok es de hace varios días y la banda
+  ±P% rechaza un valor real, el dueño puede subir temporalmente
+  `umbral_plausibilidad_pct` en `ajustes` (ej. `8`), correr el scrape (y el
+  form update después, cuando la TRM salga), y restaurarlo a `5`. El sync
+  propaga el valor temporal; no edites los rangos del YAML para esto.
+- **Warning de deriva acumulada (no bloquea):** para cada valor ok aceptado,
+  compara hoy contra la lectura guardada de hace ~30 días. Si la deriva
+  acumulada supera **±25%**, el body del ping success incluye
+  `deriva acumulada X% en 30 días para <slug>; revisar parse lento`. El valor
+  sigue `ok`; es una señal de revisión de parse lento, no un rechazo.
+- **Por qué se retiró el rango absoluto diario:** un rango calibrado una vez se
+  desactualiza con la deriva del mercado y terminó rechazando valores reales.
+  La banda relativa se auto-ajusta y sigue bloqueando errores grotescos de
+  parse (10x, dígitos de más/menos, coma corrida). El rango queda para bootstrap
+  y para el flujo de aprobación humana.
+
+### Variación del updater: ¿el % mostrado es creíble?
+
+`umbral_variacion_pct` (global en `ajustes`, override por fila opcional,
+default 30%) aplica a un candidato **fresco** primary/fallback vs el día
+anterior. Decide si el candidato se usa en el formulario, no si el ETL lo
+guarda. El `forward_fill` nunca se descarta por ese guard, y la variación
+mostrada pertenece siempre al valor usado. Esta capa no cambia.
+
+La **corrección del formulario tras un feriado** (cuando salga la TRM real) es
+un procedimiento aparte: subir el umbral temporal de plausibilidad si hace
+falta, correr scrape + form updater forzados, verificar que los indicadores
+queden `ok` con sus valores reales (sin valores arrastrados en el formulario), y
+restaurar el umbral.

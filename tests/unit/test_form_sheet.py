@@ -210,10 +210,14 @@ def test_missing_required_columns_raise() -> None:
 
 
 def test_parse_settings_key_value() -> None:
-    text = '"clave","valor"\n"horario_etl","0 21 * * *"\n"horario_updater","30 21 * * *"\n'
+    text = (
+        '"clave","valor"\n"horario_etl","0 21 * * *"\n"horario_updater","30 21 * * *"\n'
+        '"umbral_plausibilidad_pct","8"\n'
+    )
     parsed = parse_settings(text)
     assert parsed.settings["horario_etl"] == "0 21 * * *"
     assert parsed.settings["horario_updater"] == "30 21 * * *"
+    assert parsed.settings["umbral_plausibilidad_pct"] == "8"
     assert parsed.unknown_keys == []
 
 
@@ -255,29 +259,65 @@ def test_finalize_settings_missing_keys_are_critical() -> None:
     warnings: list[str] = []
     result = finalize_settings(
         {"horario_etl": "0 21 * * *"},
-        {"umbral_variacion_pct": 30.0},
+        {"umbral_variacion_pct": 30.0, "umbral_plausibilidad_pct": 5.0},
         {},
         warnings,
     )
     assert result.settings["horario_etl"] == "0 21 * * *"
     assert result.settings["umbral_variacion_pct"] == "30.0"
+    assert result.settings["umbral_plausibilidad_pct"] == "5.0"
     assert "horario_updater" not in result.settings  # no fallback available
     assert any("missing in sheet" in w for w in result.warnings)
     assert any("missing in sheet" in w for w in result.critical)
     assert any("no fallback" in w for w in result.critical)
 
 
+def test_finalize_settings_missing_plausibility_is_soft() -> None:
+    warnings: list[str] = []
+    result = finalize_settings(
+        {
+            "horario_etl": "0 19 * * *",
+            "horario_updater": "0 20 * * *",
+            "umbral_variacion_pct": "30",
+        },
+        {"umbral_variacion_pct": 30.0, "umbral_plausibilidad_pct": 5.0},
+        {},
+        warnings,
+    )
+    assert result.settings["umbral_plausibilidad_pct"] == "5.0"
+    assert any("umbral_plausibilidad_pct" in w for w in result.warnings)
+    assert not any("umbral_plausibilidad_pct" in c for c in result.critical)
+
+
+def test_finalize_settings_present_plausibility_is_propagated() -> None:
+    warnings: list[str] = []
+    result = finalize_settings(
+        {
+            "horario_etl": "0 19 * * *",
+            "horario_updater": "0 20 * * *",
+            "umbral_variacion_pct": "30",
+            "umbral_plausibilidad_pct": "8",
+        },
+        {"umbral_variacion_pct": 30.0, "umbral_plausibilidad_pct": 5.0},
+        {},
+        warnings,
+    )
+    assert result.settings["umbral_plausibilidad_pct"] == "8"
+    assert not any("umbral_plausibilidad_pct" in w for w in result.warnings)
+
+
 def test_finalize_settings_uses_last_committed_before_default() -> None:
     warnings: list[str] = []
     result = finalize_settings(
         {},
-        {"umbral_variacion_pct": 30.0},
+        {"umbral_variacion_pct": 30.0, "umbral_plausibilidad_pct": 5.0},
         {"horario_etl": "0 20 * * *", "horario_updater": "15 20 * * *"},
         warnings,
     )
     assert result.settings["horario_etl"] == "0 20 * * *"
     assert result.settings["horario_updater"] == "15 20 * * *"
     assert result.settings["umbral_variacion_pct"] == "30.0"  # bootstrap default
+    assert result.settings["umbral_plausibilidad_pct"] == "5.0"
     assert result.critical  # missing key must ping /fail
 
 
@@ -289,19 +329,24 @@ def test_finalize_settings_invalid_cron_and_threshold() -> None:
             "horario_updater": "30 21 * * *",
             "umbral_variacion_pct": "-5",
         },
-        {"umbral_variacion_pct": 30.0},
+        {"umbral_variacion_pct": 30.0, "umbral_plausibilidad_pct": 5.0},
         {"horario_etl": "0 21 * * *", "umbral_variacion_pct": "25"},
         warnings,
     )
     assert result.settings["horario_etl"] == "0 21 * * *"  # last committed
     assert result.settings["umbral_variacion_pct"] == "25"  # last committed
+    assert result.settings["umbral_plausibilidad_pct"] == "5.0"
     assert len(result.critical) == 2
 
 
 def test_snapshot_roundtrip_and_change_detection(tmp_path: Path) -> None:
     parsed = parse_indicators(FIXTURE, CATALOG)
     rows = resolve_thresholds(parsed.rows, 30.0)
-    settings = {"horario_etl": "0 21 * * *", "umbral_variacion_pct": "30"}
+    settings = {
+        "horario_etl": "0 21 * * *",
+        "umbral_variacion_pct": "30",
+        "umbral_plausibilidad_pct": "5.0",
+    }
     path = tmp_path / "sheet_config.csv"
     assert write_snapshot(path, rows, settings, "indicators_config", "ajustes") is True
     read_rows, read_settings = read_snapshot(path)
@@ -315,6 +360,22 @@ def test_snapshot_roundtrip_and_change_detection(tmp_path: Path) -> None:
     assert all(row.umbral_variacion_pct == 30.0 for row in read_rows)  # resolved global
     # Idempotent: identical content -> changed False.
     assert write_snapshot(path, rows, settings, "indicators_config", "ajustes") is False
+
+
+def test_snapshot_propagates_plausibility_setting(tmp_path: Path) -> None:
+    path = tmp_path / "sheet_config.csv"
+    assert (
+        write_snapshot(
+            path,
+            [],
+            {"umbral_plausibilidad_pct": "8"},
+            "indicators_config",
+            "ajustes",
+        )
+        is True
+    )
+    _, settings = read_snapshot(path)
+    assert settings["umbral_plausibilidad_pct"] == "8"
 
 
 def test_snapshot_text_contains_both_tabs() -> None:

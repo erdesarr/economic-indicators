@@ -149,10 +149,11 @@ punctual path is the Apps Script clock (section 9). Do not add a cron to
   when both slots are due in one run it triggers the ETL, waits for the scrape
   run to complete, then triggers the updater (never simultaneously).
 - Backup: `scheduler.yml` and `sync_config.yml` run every **6 h**
-  (`0 */6 * * *` UTC = 00/06/12/18 UTC; the 19:00 Bogota backup coincides with
-  the ETL window). The 8 h catch-up covers a missed window. The 6 h backup and
-  the clock are deduplicated by occurrence, so both can fire without a double
-  ETL/updater.
+  (`0 */6 * * *` UTC = 00/06/12/18 UTC = 19:00/01:00/07:00/13:00 Bogota). The
+  live sheet currently uses 20:00/20:20; the 01:00 Bogota backup catches those
+  windows within the 8 h catch-up if the clock is unavailable. The 6 h backup
+  and the clock are deduplicated by occurrence, so both can fire without a
+  double ETL/updater.
 - Sheet edits: the installable `onChange` (EDIT, 5 min throttle) dispatches
   `config_refresh.yml`, which syncs the sheet and refreshes the form immediately.
   The 6 h `sync_config.yml` is the snapshot/watchdog backup.
@@ -266,3 +267,54 @@ does not read the repo.
 - **Actions quota:** two windows/day + edits + four 6 h backups; expected
   <~30 runs/day, well under 2,000 min/month. The clock's 288 daily ticks only
   read the sheet and ping.
+
+## 10. Plausibility guard (ETL) vs variation guard (updater)
+
+There are two independent guards; do not confuse them.
+
+### ETL plausibility: is the parsed value stored or discarded?
+
+- **Reference:** the last stored reading with `status='ok'` strictly before
+  today (not a forward-filled copy).
+- **Band:** the value is accepted when
+  `|value - last_ok| / last_ok * 100 <= umbral_plausibilidad_pct`.
+  `umbral_plausibilidad_pct` is a global key in the Sheet `ajustes` tab
+  (default **5** when absent). The sync propagates it to
+  `config/sheet_config.csv` like `umbral_variacion_pct`; the ETL reads the
+  snapshot and logs `plausibility_pct=...`.
+- **Accepted** -> `status='ok'`. **Rejected** -> the existing forward-fill (or
+  `failed` when there is no previous reading) and the scrape ping's failure
+  table. The variation guard is not involved.
+- **No last ok** (new indicator / first run, or only forward-filled history):
+  bootstrap with the indicator's `plausible_range` from
+  `config/indicators.yaml`. The range is **no longer the daily guard**; it is
+  only the bootstrap. (If there is no bootstrap range either, the value is
+  accepted with a "sin referencia para banda relativa" warning.)
+- **Holiday / long gap:** if the last ok is several days old and the ±P% band
+  rejects a real value, the owner may temporarily raise
+  `umbral_plausibilidad_pct` in `ajustes` (e.g. `8`), run the scrape (and the
+  form update later, when the TRM is out), then restore it to `5`. The sync
+  propagates the temporary value; do not edit the YAML ranges for this.
+- **Anti-drift warning (does not block):** for every accepted ok value, compare
+  today against the stored reading ~30 days ago. If the accumulated drift
+  exceeds **±25%**, the success ping body carries
+  `deriva acumulada X% en 30 días para <slug>; revisar parse lento`. The value
+  stays `ok`; this is a slow-parse review signal, not a rejection.
+- **Why the old absolute daily range was removed:** a range calibrated once
+  goes stale as the market drifts and ended up rejecting real values. The
+  relative band self-adjusts and still catches grotesque parse errors (10x,
+  missing/extra digits, decimal separator slips). The range remains useful for
+  bootstrap and for the human approval workflow.
+
+### Updater variation: is the displayed % credible?
+
+`umbral_variacion_pct` (global in `ajustes`, optional per-row override, default
+30%) applies to a **fresh** primary/fallback candidate vs the previous day. It
+controls whether the candidate is used for the form, not whether the ETL stores
+it. `forward_fill` is never discarded by that guard, and the resolved variation
+always belongs to the value actually used. This layer is unchanged.
+
+The **form correction after a holiday** (when the real TRM is published) is a
+separate procedure: raise the temporary plausibility threshold if needed, run a
+forced scrape + form updater, verify the indicators are `ok` with their real
+values (no stale carried value on the form), then restore the threshold.

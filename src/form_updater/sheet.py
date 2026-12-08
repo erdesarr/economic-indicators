@@ -53,7 +53,16 @@ INDICATOR_HEADERS = (
 OPTIONAL_INDICATOR_HEADERS = ("umbral_variacion_pct",)
 KNOWN_INDICATOR_HEADERS = INDICATOR_HEADERS + OPTIONAL_INDICATOR_HEADERS
 HEADER_ALIASES = {"numero_control": "id_indicador"}
-KNOWN_SETTINGS = ("horario_etl", "horario_updater", "umbral_variacion_pct")
+KNOWN_SETTINGS = (
+    "horario_etl",
+    "horario_updater",
+    "umbral_variacion_pct",
+    "umbral_plausibilidad_pct",
+)
+
+# Missing keys that have an intentional bootstrap default are warnings, not
+# critical failures (the sync check stays green).
+SOFT_MISSING_SETTINGS = {"umbral_plausibilidad_pct"}
 
 SNAPSHOT_COLUMNS = (
     "tab",
@@ -379,7 +388,8 @@ def finalize_settings(
             source = "last committed" if previous.get(key) else "bootstrap default"
             message = f"setting {key!r} missing in sheet; using {source} {fallback!r}"
             warnings.append(message)
-            critical.append(message)
+            if key not in SOFT_MISSING_SETTINGS:
+                critical.append(message)
             result[key] = str(fallback)
             continue
         result[key] = value
@@ -401,8 +411,10 @@ def finalize_settings(
                 else:
                     del result[key]
 
-    if "umbral_variacion_pct" in result:
-        raw_value = result["umbral_variacion_pct"]
+    for key in ("umbral_variacion_pct", "umbral_plausibilidad_pct"):
+        if key not in result:
+            continue
+        raw_value = result[key]
         valid = True
         try:
             numeric = float(raw_value)
@@ -410,14 +422,14 @@ def finalize_settings(
             valid = False
             numeric = 0.0
         if not valid or numeric <= 0:
-            fallback = previous.get("umbral_variacion_pct") or defaults.get("umbral_variacion_pct")
-            message = f"setting 'umbral_variacion_pct' invalid ({raw_value!r}); using {fallback!r}"
+            fallback = previous.get(key) or defaults.get(key)
+            message = f"setting {key!r} invalid ({raw_value!r}); using {fallback!r}"
             warnings.append(message)
             critical.append(message)
             if fallback is None:
-                del result["umbral_variacion_pct"]
+                del result[key]
             else:
-                result["umbral_variacion_pct"] = str(fallback)
+                result[key] = str(fallback)
     return FinalizedSettings(settings=result, warnings=warnings, critical=critical)
 
 

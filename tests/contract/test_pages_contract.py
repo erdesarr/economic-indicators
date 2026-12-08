@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -11,6 +11,10 @@ from scripts.build_pages import build
 
 from etl.models import AppConfig, Reading
 from etl.storage import connect, indicator_id, init_db, sync_indicators, upsert_reading
+
+# The default history window ends today; keep the fixture relative.
+TODAY = date.today()
+YESTERDAY = TODAY - timedelta(days=1)
 
 REQUIRED_READING_KEYS = {
     "slug",
@@ -51,10 +55,10 @@ def pages(tmp_path: Path, config: AppConfig) -> Path:
     init_db(conn)
     sync_indicators(conn, config.indicators)
     uvr = indicator_id(conn, "uvr")
-    upsert_reading(conn, make_reading(uvr, date(2026, 10, 7), 419.0))
-    upsert_reading(conn, make_reading(uvr, date(2026, 10, 8), 419.29))
+    upsert_reading(conn, make_reading(uvr, YESTERDAY, 419.0))
+    upsert_reading(conn, make_reading(uvr, TODAY, 419.29))
     dolar = indicator_id(conn, "dolar_oficial_hoy")
-    upsert_reading(conn, make_reading(dolar, date(2026, 10, 8), 3238.88))
+    upsert_reading(conn, make_reading(dolar, TODAY, 3238.88))
     conn.close()
     out = tmp_path / "api"
     build(db, Path("config/indicators.yaml"), out)
@@ -110,7 +114,7 @@ def test_variation_shape(pages: Path) -> None:
         "variation_pct",
         "base_gap",
     } <= set(variation)
-    assert variation["previous_date"] == "2026-10-07"
+    assert variation["previous_date"] == YESTERDAY.isoformat()
 
 
 def test_indicator_without_readings(pages: Path) -> None:
