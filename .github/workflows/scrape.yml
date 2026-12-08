@@ -100,7 +100,7 @@ jobs:
 
       - name: Upload raw artifacts (HTML + screenshots)
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: raw-artifacts-${{ github.run_id }}
           path: artifacts/
